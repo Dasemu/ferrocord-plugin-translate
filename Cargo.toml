@@ -1,0 +1,32 @@
+[package]
+name = "ferrocord-plugin-translate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Translate messages in Ferrocord through a LibreTranslate-compatible server"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ferrocord-plugin-sdk = { git = "https://github.com/FerroApps/Ferrocord", branch = "development" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# Host-side smoke test: instantiate the built .wasm under the documented limits.
+wasmi = "2"
+# Manifest consistency test.
+toml = "1"
+serde_json = "1"
+serde_bytes = "0.11"
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
