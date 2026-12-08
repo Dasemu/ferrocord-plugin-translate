@@ -169,13 +169,19 @@ fn translate_action_end_to_end() {
         &LoadInfo {
             api_version: 1,
             plugin_id: "translate".into(),
+            locale: "es".into(),
             ..Default::default()
         },
     );
+    // Only the old plain-text key is set: it is still used.
     p.store
         .data_mut()
         .settings
         .insert("api_key".into(), SettingValue::Str("k3y".into()));
+    p.store
+        .data_mut()
+        .settings
+        .insert("target_language".into(), SettingValue::Str("auto".into()));
     p.take(op::GET_SETTING);
 
     p.hook(
@@ -213,8 +219,13 @@ fn translate_action_end_to_end() {
     );
     let dec: DecorateReq = abi::decode(&p.take(op::DECORATE)[0]).unwrap();
     assert_eq!(dec.message_id, 42);
+    assert!(dec.persist, "notes survive restarts");
     assert_eq!(dec.decorations[0].kind, DecorationKind::Line);
     assert_eq!(dec.decorations[0].text, "Hola");
+    assert_eq!(
+        dec.decorations[0].tooltip.as_deref(),
+        Some("Traducido EN → ES")
+    );
     assert_eq!(dec.decorations[1].text, "EN → ES");
     assert!(p.store.data().kv.contains_key("m42"), "cached");
 
@@ -238,6 +249,77 @@ fn translate_action_end_to_end() {
     );
     let clip: TextReq = abi::decode(&p.take(op::CLIPBOARD_WRITE)[0]).unwrap();
     assert_eq!(clip.text, "Hola");
+    assert_eq!(
+        abi::decode::<TextReq>(&p.take(op::TOAST)[0]).unwrap().text,
+        "Traducción copiada."
+    );
+
+    // Clearing the notes: menu action and `/tr clear`.
+    p.hook(
+        hook::ACTION,
+        &ActionInput {
+            action: "clear-translations".into(),
+            message: message(),
+        },
+    );
+    assert_eq!(p.take(op::CLEAR_DECORATIONS).len(), 1);
+    p.hook(
+        hook::COMMAND,
+        &CommandInput {
+            name: "tr".into(),
+            args: " Clear ".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(p.take(op::CLEAR_DECORATIONS).len(), 1);
+    assert!(p.take(op::HTTP_FETCH).is_empty());
+}
+
+#[test]
+fn default_target_follows_the_locale_and_the_secret_wins() {
+    let Some(mut p) = load() else { return };
+    p.hook(
+        hook::LOAD,
+        &LoadInfo {
+            api_version: 1,
+            locale: "en".into(),
+            ..Default::default()
+        },
+    );
+    let settings = &mut p.store.data_mut().settings;
+    settings.insert("api_key".into(), SettingValue::Str("old".into()));
+    settings.insert("api_secret".into(), SettingValue::Str("new".into()));
+    p.hook(
+        hook::ACTION,
+        &ActionInput {
+            action: "translate".into(),
+            message: message(),
+        },
+    );
+    let req: HttpRequest = abi::decode(&p.take(op::HTTP_FETCH)[0]).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+    assert_eq!(
+        (body["target"].as_str(), body["api_key"].as_str()),
+        (Some("en"), Some("new"))
+    );
+    // An explicit choice beats the locale.
+    p.store
+        .data_mut()
+        .settings
+        .insert("target_language".into(), SettingValue::Str("fr".into()));
+    p.hook(
+        hook::ACTION,
+        &ActionInput {
+            action: "translate".into(),
+            message: MessageInfo {
+                id: 43,
+                ..message()
+            },
+        },
+    );
+    let req: HttpRequest = abi::decode(&p.take(op::HTTP_FETCH)[0]).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+    assert_eq!(body["target"].as_str(), Some("fr"));
 }
 
 #[test]
