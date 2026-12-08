@@ -1,34 +1,42 @@
 id = "translate"
 name = "Translate"
-version = "0.1.0"
+version = "0.2.0"
 author = "Dasemu"
 description = "Translates messages with a LibreTranslate-compatible server: message menu action and /tr."
 api_version = 1
 permissions = ["network", "decorations", "clipboard", "composer", "storage"]
-# A custom server needs its host added here (the host only reaches declared hosts).
+# Built-in hosts. A self-hosted server is added by the user on the plugin card (Extra hosts).
 network_hosts = ["libretranslate.com", "translate.argosopentech.com", "translate.terraprint.co"]
+user_network_hosts = true
 
 [[settings]]
 key = "target_language"
 type = "choice"
 label = "Target language"
-description = "Language messages and /tr translate into."
-default = "es"
-choices = ["en", "es", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko", "ar", "hi", "tr", "nl", "pl", "uk"]
+description = "Language messages translate into. \"auto\" follows the app language; /tr accepts any code."
+default = "auto"
+choices = ["auto", "en", "es", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko", "ar", "tr", "nl", "pl", "uk"]
 
 [[settings]]
 key = "server_url"
 type = "string"
 label = "Server URL"
-description = "LibreTranslate base URL (https). Its host must be listed in this plugin's network_hosts."
+description = "LibreTranslate base URL (https). For your own server, add its host under Extra hosts on this plugin's card first."
 default = "https://libretranslate.com"
+max_len = 200
+
+[[settings]]
+key = "api_secret"
+type = "secret"
+label = "API key"
+description = "Optional. Kept in the system keyring and sent to the server in the request body."
 max_len = 200
 
 [[settings]]
 key = "api_key"
 type = "string"
-label = "API key"
-description = "Optional. Sent to the server in the request body. Stored unencrypted in the plugin settings."
+label = "API key (old, plain text)"
+description = "From version 0.1.x. Only used while the field above is empty. Re-enter the key above, then clear this one."
 default = ""
 max_len = 200
 
@@ -41,12 +49,18 @@ default = true
 
 [[commands]]
 name = "tr"
-description = "/tr <lang> <text>: puts the translation in the composer"
+description = "/tr <lang> <text> puts the translation in the composer; /tr clear removes the translation notes"
 
 [[actions]]
 id = "translate"
 label = "Translate"
+when = ["has_content"]
 
 [[actions]]
 id = "copy-translation"
 label = "Copy translation"
+when = ["has_content"]
+
+[[actions]]
+id = "clear-translations"
+label = "Clear translation notes"

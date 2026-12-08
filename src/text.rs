@@ -2,6 +2,8 @@
 
 use ferrocord_plugin_sdk::abi::{Decoration, DecorationKind};
 
+use crate::i18n::{Lang, tr, trf};
+
 /// Host limits for decorations.
 pub const LINE_MAX: usize = 100;
 pub const TOOLTIP_MAX: usize = 200;
@@ -49,39 +51,37 @@ pub struct Built {
     pub beyond_tooltip: bool,
 }
 
-/// A `line` with the translation; when it is cut, a badge whose tooltip holds
-/// the full text (the host shows tooltips on badges only). The badge also
-/// carries the language pair when `show_badge` is on.
+/// A `line` with the translation, whose tooltip says "Translated EN → ES" and,
+/// when the line was cut, also holds the full text (up to the host's tooltip
+/// limit). A badge with the language pair follows when `show_badge` is on.
 pub fn build_decorations(
     translation: &str,
     src: Option<&str>,
     target: &str,
     show_badge: bool,
+    lang: Lang,
 ) -> Built {
     let (line, truncated) = truncate_chars(&collapse_whitespace(translation), LINE_MAX);
+    let pair = lang_pair(src, target);
+    let mut tooltip = trf(lang, "Translated {pair}", &[("pair", &pair)]);
+    let mut beyond_tooltip = false;
+    if truncated {
+        let room = TOOLTIP_MAX.saturating_sub(tooltip.chars().count() + 1);
+        let (full, cut) = truncate_chars(tooltip_text(translation).trim(), room);
+        beyond_tooltip = cut;
+        tooltip.push('\n');
+        tooltip.push_str(&full);
+    }
     let mut decorations = vec![Decoration {
         kind: DecorationKind::Line,
         text: line,
-        tooltip: None,
+        tooltip: Some(tooltip),
     }];
-    let mut beyond_tooltip = false;
-    if show_badge || truncated {
-        let tooltip = if truncated {
-            let (t, cut) = truncate_chars(tooltip_text(translation).trim(), TOOLTIP_MAX);
-            beyond_tooltip = cut;
-            Some(t)
-        } else {
-            None
-        };
-        let text = if show_badge {
-            lang_pair(src, target)
-        } else {
-            "Full translation".to_owned()
-        };
+    if show_badge {
         decorations.push(Decoration {
             kind: DecorationKind::Badge,
-            text,
-            tooltip,
+            text: pair,
+            tooltip: None,
         });
     }
     Built {
@@ -114,12 +114,16 @@ pub enum CommandError {
 }
 
 impl CommandError {
-    pub fn user_message(&self) -> String {
+    pub fn user_message(&self, lang: Lang) -> String {
         match self {
-            Self::Usage => "Usage: /tr <lang> <text>, for example /tr fr good morning".into(),
-            Self::BadLang(l) => format!(
-                "\"{}\" is not a language code (try es, fr, de...).",
-                l.chars().take(20).collect::<String>()
+            Self::Usage => tr(
+                lang,
+                "Usage: /tr <lang> <text>, for example /tr fr good morning (/tr clear removes the notes)",
+            ),
+            Self::BadLang(l) => trf(
+                lang,
+                "\"{lang}\" is not a language code (try es, fr, de...).",
+                &[("lang", &l.chars().take(20).collect::<String>())],
             ),
         }
     }
@@ -160,42 +164,60 @@ mod tests {
     }
 
     #[test]
-    fn short_translation_is_a_line_plus_badge() {
-        let b = build_decorations("Hola\nmundo", Some("en"), "es", true);
+    fn short_translation_is_a_line_with_tooltip_plus_badge() {
+        let b = build_decorations("Hola\nmundo", Some("en"), "es", true, Lang::En);
         assert!(!b.truncated);
         assert_eq!(b.decorations.len(), 2);
         assert_eq!(b.decorations[0].kind, DecorationKind::Line);
         assert_eq!(b.decorations[0].text, "Hola mundo");
+        assert_eq!(
+            b.decorations[0].tooltip.as_deref(),
+            Some("Translated EN → ES")
+        );
         assert_eq!(b.decorations[1].kind, DecorationKind::Badge);
         assert_eq!(b.decorations[1].text, "EN → ES");
         assert_eq!(b.decorations[1].tooltip, None);
     }
 
     #[test]
-    fn badge_off_means_only_the_line() {
-        let b = build_decorations("Hola", None, "es", false);
-        assert_eq!(b.decorations.len(), 1);
+    fn tooltip_is_localised() {
+        let b = build_decorations("Hola", Some("en"), "es", false, Lang::Es);
+        assert_eq!(
+            b.decorations[0].tooltip.as_deref(),
+            Some("Traducido EN → ES")
+        );
     }
 
     #[test]
-    fn long_translation_gets_full_text_tooltip_even_without_badge_setting() {
+    fn badge_off_means_only_the_line() {
+        let b = build_decorations("Hola", None, "es", false, Lang::En);
+        assert_eq!(b.decorations.len(), 1);
+        assert_eq!(
+            b.decorations[0].tooltip.as_deref(),
+            Some("Translated ? → ES")
+        );
+    }
+
+    #[test]
+    fn long_translation_puts_the_full_text_in_the_line_tooltip() {
         let long = "palabra ".repeat(20); // 160 chars
-        let b = build_decorations(&long, None, "es", false);
+        let b = build_decorations(&long, Some("en"), "es", false, Lang::En);
         assert!(b.truncated && !b.beyond_tooltip);
+        assert_eq!(b.decorations.len(), 1, "no extra badge any more");
         assert_eq!(b.decorations[0].text.chars().count(), LINE_MAX);
-        let badge = &b.decorations[1];
-        assert_eq!(badge.text, "Full translation");
-        assert_eq!(badge.tooltip.as_deref(), Some(long.trim()));
-        let b = build_decorations(&long, None, "es", true);
-        assert_eq!(b.decorations[1].text, "? → ES");
+        assert_eq!(
+            b.decorations[0].tooltip.as_deref(),
+            Some(format!("Translated EN → ES\n{}", long.trim()).as_str())
+        );
     }
 
     #[test]
     fn very_long_translation_cuts_the_tooltip_too() {
-        let b = build_decorations(&"x".repeat(500), Some("en"), "es", true);
+        let b = build_decorations(&"x".repeat(500), Some("en"), "es", true, Lang::En);
         assert!(b.beyond_tooltip);
-        let tip = b.decorations[1].tooltip.as_deref().unwrap();
+        let tip = b.decorations[0].tooltip.as_deref().unwrap();
         assert_eq!(tip.chars().count(), TOOLTIP_MAX);
+        assert!(tip.ends_with('…'));
         for d in &b.decorations {
             assert!(d.text.chars().count() <= 100);
             assert!(!d.text.chars().any(char::is_control));
@@ -205,9 +227,9 @@ mod tests {
     #[test]
     fn tooltip_keeps_newlines_but_not_other_controls() {
         let long = format!("{}\n{}\u{7}", "a".repeat(120), "b".repeat(10));
-        let b = build_decorations(&long, None, "es", false);
-        let tip = b.decorations[1].tooltip.as_deref().unwrap();
-        assert!(tip.contains('\n') && !tip.contains('\u{7}'));
+        let b = build_decorations(&long, None, "es", false, Lang::En);
+        let tip = b.decorations[0].tooltip.as_deref().unwrap();
+        assert!(tip.matches('\n').count() == 2 && !tip.contains('\u{7}'));
     }
 
     #[test]
@@ -234,6 +256,15 @@ mod tests {
             parse_command("hello world"),
             Err(CommandError::BadLang("hello".into()))
         );
-        assert!(CommandError::Usage.user_message().starts_with("Usage"));
+        assert!(
+            CommandError::Usage
+                .user_message(Lang::En)
+                .starts_with("Usage")
+        );
+        assert!(
+            CommandError::Usage
+                .user_message(Lang::Es)
+                .starts_with("Uso")
+        );
     }
 }

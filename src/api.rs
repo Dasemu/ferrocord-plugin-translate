@@ -2,6 +2,8 @@
 
 use serde_json::{Value, json};
 
+use crate::i18n::{Lang, tr, trf};
+
 pub const DEFAULT_URL: &str = "https://libretranslate.com";
 /// Longest text sent in one request, in characters.
 pub const MAX_SOURCE_CHARS: usize = 4000;
@@ -39,27 +41,48 @@ fn clip(s: &str, max: usize) -> String {
 
 impl ApiError {
     /// A short, user-facing sentence (fits a toast).
-    pub fn user_message(&self) -> String {
+    pub fn user_message(&self, lang: Lang) -> String {
         match self {
-            Self::Transport(e) => format!("Translation request failed: {}", clip(e, 120)),
-            Self::Http { status: 429, .. } => {
-                "The translation server is rate limiting you (HTTP 429). Try again later or set an API key.".into()
-            }
-            Self::Http { status: s @ (401 | 403), message } => format!(
-                "The translation server refused the request (HTTP {s}): check your API key.{}",
-                suffix(message)
+            Self::Transport(e) => trf(
+                lang,
+                "Translation request failed: {error}",
+                &[("error", &clip(e, 120))],
             ),
-            Self::Http { status: 400, message } => {
-                format!("The translation server rejected the request.{}", suffix(message))
-            }
-            Self::Http { status, .. } if *status >= 500 => {
-                format!("The translation server had a problem (HTTP {status}).")
-            }
-            Self::Http { status, message } => {
-                format!("Translation failed (HTTP {status}).{}", suffix(message))
-            }
-            Self::BadJson => "The translation server sent an unreadable reply.".into(),
-            Self::Empty => "The translation server returned no text.".into(),
+            Self::Http { status: 429, .. } => tr(
+                lang,
+                "The translation server is rate limiting you (HTTP 429). Try again later or set an API key.",
+            ),
+            Self::Http {
+                status: s @ (401 | 403),
+                message,
+            } => trf(
+                lang,
+                "The translation server refused the request (HTTP {status}): check your API key.{detail}",
+                &[("status", &s.to_string()), ("detail", &suffix(message))],
+            ),
+            Self::Http {
+                status: 400,
+                message,
+            } => trf(
+                lang,
+                "The translation server rejected the request.{detail}",
+                &[("detail", &suffix(message))],
+            ),
+            Self::Http { status, .. } if *status >= 500 => trf(
+                lang,
+                "The translation server had a problem (HTTP {status}).",
+                &[("status", &status.to_string())],
+            ),
+            Self::Http { status, message } => trf(
+                lang,
+                "Translation failed (HTTP {status}).{detail}",
+                &[
+                    ("status", &status.to_string()),
+                    ("detail", &suffix(message)),
+                ],
+            ),
+            Self::BadJson => tr(lang, "The translation server sent an unreadable reply."),
+            Self::Empty => tr(lang, "The translation server returned no text."),
         }
     }
 }
@@ -72,25 +95,28 @@ fn suffix(message: &Option<String>) -> String {
 }
 
 /// The host part of an `https://` URL (lowercase), or why it is unusable.
-pub fn host_of(url: &str) -> Result<String, String> {
+pub fn host_of(url: &str, lang: Lang) -> Result<String, String> {
     let rest = url
         .trim()
         .strip_prefix("https://")
         .or_else(|| url.trim().strip_prefix("HTTPS://"))
-        .ok_or("The server URL must start with https://")?;
+        .ok_or_else(|| tr(lang, "The server URL must start with https://"))?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if host.is_empty() || host.contains(['@', ':']) {
-        return Err("The server URL must be a plain host without user or port.".into());
+        return Err(tr(
+            lang,
+            "The server URL must be a plain host without user or port.",
+        ));
     }
     Ok(host.to_ascii_lowercase())
 }
 
-/// `<base>/translate`. Whether the host is declared in `network_hosts` is
-/// enforced by Ferrocord (`HostNotAllowed`), so editing `plugin.toml` is enough
-/// to use another server.
-pub fn endpoint(base: &str) -> Result<String, String> {
+/// `<base>/translate`. Whether the host is allowed (declared in
+/// `network_hosts` or added by the user on the plugin card) is enforced by
+/// Ferrocord (`HostNotAllowed`).
+pub fn endpoint(base: &str, lang: Lang) -> Result<String, String> {
     let base = base.trim().trim_end_matches('/');
-    host_of(base)?;
+    host_of(base, lang)?;
     if base.ends_with("/translate") {
         Ok(base.to_owned())
     } else {
@@ -152,6 +178,10 @@ pub fn parse_response(
 mod tests {
     use super::*;
 
+    fn endpoint_en(base: &str) -> Result<String, String> {
+        endpoint(base, Lang::En)
+    }
+
     fn body(v: &[u8]) -> Value {
         serde_json::from_slice(v).unwrap()
     }
@@ -189,29 +219,29 @@ mod tests {
     #[test]
     fn endpoint_checks_scheme_and_shape() {
         assert_eq!(
-            endpoint("https://libretranslate.com").unwrap(),
+            endpoint_en("https://libretranslate.com").unwrap(),
             "https://libretranslate.com/translate"
         );
         assert_eq!(
-            endpoint(" https://LibreTranslate.com/ ").unwrap(),
+            endpoint_en(" https://LibreTranslate.com/ ").unwrap(),
             "https://LibreTranslate.com/translate"
         );
         assert_eq!(
-            endpoint("https://translate.argosopentech.com/translate").unwrap(),
+            endpoint_en("https://translate.argosopentech.com/translate").unwrap(),
             "https://translate.argosopentech.com/translate"
         );
         assert!(
-            endpoint("http://libretranslate.com")
+            endpoint_en("http://libretranslate.com")
                 .unwrap_err()
                 .contains("https")
         );
-        assert!(endpoint("https://libretranslate.com:5000").is_err());
-        assert!(endpoint("https://user@libretranslate.com").is_err());
+        assert!(endpoint_en("https://libretranslate.com:5000").is_err());
+        assert!(endpoint_en("https://user@libretranslate.com").is_err());
         assert_eq!(
-            endpoint("https://my.server.example/api/").unwrap(),
+            endpoint_en("https://my.server.example/api/").unwrap(),
             "https://my.server.example/api/translate"
         );
-        assert!(endpoint("").is_err());
+        assert!(endpoint_en("").is_err());
     }
 
     #[test]
@@ -280,18 +310,27 @@ mod tests {
                 status: s,
                 message: msg.map(Into::into),
             }
-            .user_message()
+            .user_message(Lang::En)
         };
         assert!(m(429, None).contains("rate limiting"));
         assert!(m(403, Some("Invalid API key")).contains("Invalid API key"));
         assert!(m(400, Some("bad")).contains("(bad)"));
         assert!(m(503, None).contains("503"));
         assert!(m(418, None).contains("418"));
-        assert!(ApiError::BadJson.user_message().contains("unreadable"));
+        assert!(
+            ApiError::BadJson
+                .user_message(Lang::En)
+                .contains("unreadable")
+        );
         assert!(
             ApiError::Transport("x\ny".into())
-                .user_message()
+                .user_message(Lang::En)
                 .ends_with("xy")
+        );
+        assert!(
+            ApiError::Empty
+                .user_message(Lang::Es)
+                .contains("no devolvió")
         );
     }
 }

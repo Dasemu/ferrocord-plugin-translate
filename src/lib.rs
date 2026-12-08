@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod cache;
+pub mod i18n;
 pub mod text;
 
 use std::collections::HashMap;
@@ -13,10 +14,12 @@ use std::collections::HashMap;
 use ferrocord_plugin_sdk::prelude::*;
 
 use cache::{Cache, Entry, Store, fnv1a};
+use i18n::{Lang, tr, trf};
 
-const DEFAULT_TARGET: &str = "es";
 /// The host allows 4 requests in flight per plugin.
 const MAX_PENDING: usize = 4;
+/// `target_language` value meaning "the app's language".
+const AUTO: &str = "auto";
 
 /// What an in-flight request was started for.
 enum Pending {
@@ -27,6 +30,8 @@ enum Pending {
 #[derive(Default)]
 pub struct Translate {
     pending: HashMap<u64, Pending>,
+    /// From `LoadInfo.locale` (English until the host says otherwise).
+    lang: Lang,
 }
 
 /// The cache's backing store: the plugin's private KV.
@@ -53,36 +58,56 @@ fn setting_str(key: &str) -> Option<String> {
     host::setting(key).and_then(|v| v.as_str().map(str::to_owned))
 }
 
-fn target_language() -> String {
+/// The configured language, or the app's when it is `auto` (or unusable).
+fn target_language(lang: Lang) -> String {
     setting_str("target_language")
+        .filter(|l| l != AUTO)
         .and_then(|l| text::normalize_lang(&l))
-        .unwrap_or_else(|| DEFAULT_TARGET.to_owned())
+        .unwrap_or_else(|| lang.code().to_owned())
 }
 
-fn host_error(e: HostError) -> String {
+/// The API key: the secret field, else the old plain-text `api_key` setting
+/// (kept readable for users who set it in 0.1.x). Never logged.
+fn api_key() -> Option<String> {
+    ["api_secret", "api_key"]
+        .iter()
+        .filter_map(|k| setting_str(k))
+        .find(|v| !v.trim().is_empty())
+}
+
+fn host_error(lang: Lang, e: HostError) -> String {
     match e {
-        HostError::HostNotAllowed => {
-            "The server host is not declared in plugin.toml (network_hosts).".into()
-        }
-        HostError::Limit => "Too many translations in progress. Try again in a moment.".into(),
-        HostError::Denied => "The network permission is missing.".into(),
-        e => format!("Could not start the translation ({e:?})."),
+        HostError::HostNotAllowed => tr(
+            lang,
+            "The server host is not allowed. Add it under \"Extra hosts\" on the plugin card.",
+        ),
+        HostError::Limit => tr(
+            lang,
+            "Too many translations in progress. Try again in a moment.",
+        ),
+        HostError::Denied => tr(lang, "The network permission is missing."),
+        e => trf(
+            lang,
+            "Could not start the translation ({error}).",
+            &[("error", &format!("{e:?}"))],
+        ),
     }
 }
 
 impl Translate {
     /// Starts a translation request and remembers what it was for.
     fn request(&mut self, text: &str, target: &str, pending: Pending) {
+        let lang = self.lang;
         if self.pending.len() >= MAX_PENDING {
-            say(&host_error(HostError::Limit));
+            say(&host_error(lang, HostError::Limit));
             return;
         }
         let base = setting_str("server_url").unwrap_or_else(|| api::DEFAULT_URL.to_owned());
-        let url = match api::endpoint(&base) {
+        let url = match api::endpoint(&base, lang) {
             Ok(u) => u,
             Err(e) => return say(&e),
         };
-        let key = setting_str("api_key");
+        let key = api_key();
         let req = HttpRequest {
             method: "POST".into(),
             url,
@@ -96,21 +121,22 @@ impl Translate {
             Ok(id) => {
                 self.pending.insert(id, pending);
             }
-            Err(e) => say(&host_error(e)),
+            Err(e) => say(&host_error(lang, e)),
         }
     }
 
     fn translate_message(&mut self, m: MessageInfo) {
+        let lang = self.lang;
         if m.content.trim().is_empty() {
-            return say("This message has no text to translate.");
+            return say(&tr(lang, "This message has no text to translate."));
         }
-        let target = target_language();
+        let target = target_language(lang);
         let hash = fnv1a(&m.content);
         if let Some(e) = Cache::new(HostStore)
             .get(m.id, hash)
             .filter(|e| e.target == target)
         {
-            show(m.id, &e.text, e.src.as_deref(), &target);
+            show(lang, m.id, &e.text, e.src.as_deref(), &target);
             return;
         }
         self.request(
@@ -125,35 +151,53 @@ impl Translate {
     }
 
     fn copy_translation(&mut self, m: MessageInfo) {
+        let lang = self.lang;
         match Cache::new(HostStore).get(m.id, fnv1a(&m.content)) {
             Some(e) => match host::clipboard_write(&e.text) {
-                Ok(()) => say("Translation copied."),
-                Err(_) => say("Could not copy the translation."),
+                Ok(()) => say(&tr(lang, "Translation copied.")),
+                Err(_) => say(&tr(lang, "Could not copy the translation.")),
             },
-            None => say("Translate the message first."),
+            None => say(&tr(lang, "Translate the message first.")),
+        }
+    }
+
+    /// Removes every translation note (shown and persisted). The cache stays,
+    /// so translating the same message again costs no request.
+    fn clear_notes(&self) {
+        match host::clear_decorations() {
+            Ok(()) => say(&tr(self.lang, "Translation notes cleared.")),
+            Err(_) => say(&tr(self.lang, "Could not clear the translation notes.")),
         }
     }
 }
 
-/// Decorates `message` with the translation.
-fn show(message: u64, translation: &str, src: Option<&str>, target: &str) {
+/// Decorates `message` with the translation; the host keeps it across restarts.
+fn show(lang: Lang, message: u64, translation: &str, src: Option<&str>, target: &str) {
     let show_badge = host::setting("show_badge")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
-    let built = text::build_decorations(translation, src, target, show_badge);
-    if host::decorate(message, built.decorations).is_err() {
-        return say("Could not show the translation.");
+    let built = text::build_decorations(translation, src, target, show_badge, lang);
+    if host::decorate_persistent(message, built.decorations).is_err() {
+        return say(&tr(lang, "Could not show the translation."));
     }
     if built.beyond_tooltip {
-        say("Long translation: use \"Copy translation\" in the message menu for the full text.");
+        say(&tr(
+            lang,
+            "Long translation: use \"Copy translation\" in the message menu for the full text.",
+        ));
     }
 }
 
 impl Plugin for Translate {
+    fn load(&mut self, info: LoadInfo) {
+        self.lang = Lang::from_locale(&info.locale);
+    }
+
     fn action(&mut self, input: ActionInput) {
         match input.action.as_str() {
             "translate" => self.translate_message(input.message),
             "copy-translation" => self.copy_translation(input.message),
+            "clear-translations" => self.clear_notes(),
             _ => {}
         }
     }
@@ -162,9 +206,12 @@ impl Plugin for Translate {
         if input.name != "tr" {
             return;
         }
+        if input.args.trim().eq_ignore_ascii_case("clear") {
+            return self.clear_notes();
+        }
         match text::parse_command(&input.args) {
             Ok((lang, body)) => self.request(&body, &lang, Pending::Command),
-            Err(e) => say(&e.user_message()),
+            Err(e) => say(&e.user_message(self.lang)),
         }
     }
 
@@ -174,7 +221,7 @@ impl Plugin for Translate {
         };
         let t = match api::parse_response(r.status, &r.body, r.error.as_deref()) {
             Ok(t) => t,
-            Err(e) => return say(&e.user_message()),
+            Err(e) => return say(&e.user_message(self.lang)),
         };
         match pending {
             Pending::Message { id, hash, target } => {
@@ -187,14 +234,15 @@ impl Plugin for Translate {
                         hash,
                     },
                 );
-                show(id, &t.text, t.detected.as_deref(), &target);
+                show(self.lang, id, &t.text, t.detected.as_deref(), &target);
             }
             Pending::Command => match host::composer_insert(&t.text) {
                 Ok(()) => {}
-                Err(HostError::Limit) => {
-                    say("The translation is too long for the composer (2000 characters).")
-                }
-                Err(_) => say("Could not insert the translation."),
+                Err(HostError::Limit) => say(&tr(
+                    self.lang,
+                    "The translation is too long for the composer (2000 characters).",
+                )),
+                Err(_) => say(&tr(self.lang, "Could not insert the translation.")),
             },
         }
     }
