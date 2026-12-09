@@ -1,6 +1,6 @@
 id = "translate"
 name = "Translate"
-version = "0.2.0"
+version = "1.0.0"
 author = "Dasemu"
 description = "Translates messages with a LibreTranslate-compatible server: message menu action and /tr."
 api_version = 1
