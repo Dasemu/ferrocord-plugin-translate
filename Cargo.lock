@@ -38,7 +38,7 @@ dependencies = [
 
 [[package]]
 name = "ferrocord-plugin-translate"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "ferrocord-plugin-sdk",
  "serde",
